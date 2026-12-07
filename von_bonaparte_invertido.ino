@@ -22,6 +22,13 @@ const bool US2_FUNCIONA = true;    // TRIG 7 / ECHO 8
 
 const int LADO_MANOBRA = 1;        // estrategias 2 e 3: 1 = direita, -1 = esquerda
 
+// =====================================================================
+// >>> MUDANCA 5: LARGADA DE LADO (robo comeca perpendicular a linha)
+// =====================================================================
+// Na largada o oponente esta na LATERAL. Depois dos 5 s o robo gira parado
+// para esse lado, procurando, ANTES de sair andando para a frente.
+const int LADO_INICIAL = 1;        // 1 = oponente a DIREITA | -1 = a ESQUERDA
+
 // ---------------- VELOCIDADES (PWM 0 a 255) ----------------
 const int VEL_ATAQUE      = 255;   // use ~160 enquanto testa
 const int VEL_BUSCA       = 130;   // avanco procurando
@@ -45,6 +52,7 @@ const unsigned long T_SEM_ATAQUE = 700; // apos a linha, ignora o oponente
 const unsigned long T_BUSCA_FRENTE = 250;
 const unsigned long T_BUSCA_GIRO   = 90;
 const unsigned long T_BUSCA_PAUSA  = 70;
+const unsigned long T_VARREDURA_INICIAL = 2000;  // tempo girando parado na largada
 // estrategia 2: ESQUIVA (girar, contornar, voltar de frente)
 const unsigned long T_ESQ_GIRO  = 180;
 const unsigned long T_ESQ_ARCO  = 350;
@@ -166,6 +174,11 @@ void aplicarCalibracao() {
     naLinha[i] = false;
     confirmaIR[i] = 0;
   }
+#if DEBUG
+  Serial.print(F("LIMITES: "));
+  for (byte i = 0; i < 5; i++) { Serial.print(limiteIR[i]); Serial.print(' '); }
+  Serial.println();
+#endif
 }
 
 // ===================== ULTRASSONICOS =====================
@@ -235,6 +248,8 @@ Estado estado = ESPERANDO;
 unsigned long inicioEstado = 0;
 int   ultimoLado = 1;                    // onde o oponente foi visto
 float ultimaDist = 100;
+bool  varreduraInicial = false;          // MUDANCA 5: giro de largada
+unsigned long inicioVarredura = 0;
 
 void mudarEstado(Estado novo) {
   if (novo == estado) return;
@@ -352,6 +367,16 @@ void atacar(float e, float d) {
 
 // ---------------- BUSCA ----------------
 void buscar() {
+  // MUDANCA 5: na largada, gira parado (com pausas p/ medir) antes de avancar
+  if (varreduraInicial) {
+    unsigned long tv = millis() - inicioVarredura;
+    if (tv < T_VARREDURA_INICIAL) {
+      if (tv % (T_BUSCA_GIRO + T_BUSCA_PAUSA) < T_BUSCA_GIRO) girar(ultimoLado, VEL_GIRO);
+      else                                                    parar();
+      return;
+    }
+    varreduraInicial = false;
+  }
   const unsigned long P = T_BUSCA_GIRO + T_BUSCA_PAUSA;
   unsigned long t = (millis() - inicioEstado) % (T_BUSCA_FRENTE + 8 * P);
   if (t < T_BUSCA_FRENTE)                          frente(VEL_BUSCA);
@@ -373,6 +398,9 @@ void combate(byte linha) {
     }
     if (AUTO_CALIBRAR) { aplicarCalibracao(); linha = 0; }
     mudarEstado(BUSCANDO);
+    ultimoLado = LADO_INICIAL;           // MUDANCA 5
+    varreduraInicial = true;
+    inicioVarredura = agora;
 #if ESTRATEGIA == 3
     if (!linha) iniciarContorno(T_FINTA_GIRO, T_FINTA_ARCO, T_FINTA_VOLTA);
 #endif
@@ -389,6 +417,7 @@ void combate(byte linha) {
       semAtaque = true;
       inicioSemAtaque = agora;
       ultimaDist = 100;
+      varreduraInicial = false;          // MUDANCA 5: apos a fuga, busca normal
       mudarEstado(BUSCANDO);
     }
     return;
@@ -406,6 +435,7 @@ void combate(byte linha) {
   float d = semAtaque ? -1 : distLado(false);
 
   if (e > 0 || d > 0) {
+    varreduraInicial = false;            // MUDANCA 5: achou, encerra a varredura
 #if ESTRATEGIA == 2
     static unsigned long ultimaEsquiva = 0;
     static bool jaEsquivou = false;
